@@ -1,0 +1,1526 @@
+<script>
+  // =========================================================================
+  // GLOBAL STATE & UTILITIES
+  // =========================================================================
+  let STATE = {
+    products: [], suppliers: [], purchases: [], purchaseItems: [],
+    supplierPayments: [], stockMovements: [], orders: [], packing: [],
+    returns: [], expenses: [], expenseCategories: [], customers: [],
+    settlements: [], adjustments: [], settings: [], dashboard: null
+  };
+
+  let CHARTS = { revProfit: null, platform: null };
+  let CURRENT_REPORT = { title: 'Report', columns: [], rows: [] };
+
+  const VIEW_TITLES = {
+    dashboard: 'Business Dashboard',
+    products: 'Product Catalog',
+    suppliers: 'Suppliers & Shop Ledgers',
+    purchases: 'Stock Purchases',
+    payments: 'Supplier Payments',
+    stock: 'Stock Ledger & Adjustments',
+    orders: 'Platform-wise Orders',
+    packing: 'Packing Management',
+    returns: 'Customer Returns & Losses',
+    customers: 'Customer Directory',
+    expenses: 'Business Expenses',
+    settlements: 'Marketplace Settlements',
+    reports: 'Financial Reports & P&L',
+    settings: 'Settings & Audit Log'
+  };
+
+  function fmtINR(val) {
+    const n = Number(val) || 0;
+    return new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(n);
+  }
+
+  function esc(str) {
+    if (str === null || str === undefined) return '';
+    return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function todayISO() {
+    const d = new Date();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${d.getFullYear()}-${m}-${day}`;
+  }
+
+  function showLoading(text) {
+    document.getElementById('loadingText').textContent = text || 'Processing...';
+    document.getElementById('loadingOverlay').classList.add('active');
+  }
+
+  function hideLoading() {
+    document.getElementById('loadingOverlay').classList.remove('active');
+  }
+
+  function toast(msg, type = 'success') {
+    const c = document.getElementById('toastContainer');
+    const el = document.createElement('div');
+    el.className = `toast toast-${type}`;
+    el.innerHTML = `<i class="fa-solid ${type === 'success' ? 'fa-circle-check' : 'fa-circle-exclamation'}"></i><span>${esc(msg)}</span>`;
+    c.appendChild(el);
+    setTimeout(() => el.remove(), 4500);
+  }
+
+  function showErrorBanner(msg) {
+    document.getElementById('errorBannerMsg').textContent = msg;
+    document.getElementById('errorBanner').classList.add('visible');
+  }
+
+  function hideErrorBanner() {
+    document.getElementById('errorBanner').classList.remove('visible');
+  }
+
+  function callServer(fnName, ...args) {
+    return new Promise((resolve, reject) => {
+      if (typeof google === 'undefined' || !google.script || !google.script.run) {
+        reject(new Error('Google Apps Script environment not detected. Please open via the deployed Web App URL.'));
+        return;
+      }
+      google.script.run
+        .withSuccessHandler(res => {
+          if (res && res.success === false) {
+            reject(new Error(res.message || 'Server returned an error.'));
+          } else {
+            resolve(res);
+          }
+        })
+        .withFailureHandler(err => {
+          reject(new Error(err && err.message ? err.message : String(err)));
+        })[fnName](...args);
+    });
+  }
+
+  // =========================================================================
+  // NAVIGATION & INITIALIZATION
+  // =========================================================================
+  function toggleSidebar(open) {
+    document.getElementById('sidebar').classList.toggle('open', open);
+    document.getElementById('sidebarOverlay').classList.toggle('open', open);
+  }
+
+  function navigate(viewId) {
+    document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.view === viewId));
+    document.querySelectorAll('.view-section').forEach(s => s.classList.toggle('active', s.id === `view-${viewId}`));
+    document.getElementById('pageTitle').textContent = VIEW_TITLES[viewId] || 'GN Technologies';
+    toggleSidebar(false);
+
+    if (viewId === 'reports') renderSelectedReport();
+    if (viewId === 'settings') renderSettings();
+  }
+
+  function getDashFilterObj() {
+    const preset = document.getElementById('dashDatePreset').value;
+    return {
+      preset,
+      startDate: document.getElementById('dashStartDate').value,
+      endDate: document.getElementById('dashEndDate').value
+    };
+  }
+
+  function onDashFilterChange() {
+    const preset = document.getElementById('dashDatePreset').value;
+    const isCustom = preset === 'custom';
+    document.getElementById('dashStartDate').style.display = isCustom ? 'inline-block' : 'none';
+    document.getElementById('dashEndDate').style.display = isCustom ? 'inline-block' : 'none';
+    document.getElementById('dashApplyCustomBtn').style.display = isCustom ? 'inline-flex' : 'none';
+    if (!isCustom) refreshDashboardOnly();
+  }
+
+  async function refreshDashboardOnly() {
+    showLoading('Updating dashboard metrics...');
+    try {
+      const res = await callServer('getDashboardData', getDashFilterObj());
+      STATE = { ...STATE, ...res.data };
+      renderAll();
+      hideErrorBanner();
+    } catch (e) {
+      showErrorBanner(e.message);
+      toast(e.message, 'error');
+    } finally {
+      hideLoading();
+    }
+  }
+
+  async function refreshAllData() {
+    showLoading('Syncing with Google Sheets database...');
+    try {
+      const res = await callServer('getInitialBundle', getDashFilterObj());
+      STATE = res.data;
+      hideErrorBanner();
+      renderAll();
+    } catch (e) {
+      showErrorBanner(e.message);
+      toast(e.message, 'error');
+    } finally {
+      hideLoading();
+    }
+  }
+
+  function renderAll() {
+    renderDashboard();
+    populateFilterDropdowns();
+    renderProducts();
+    renderSuppliers();
+    renderPurchases();
+    renderPayments();
+    renderStockSummary();
+    renderStockMovements();
+    renderOrders();
+    renderPacking();
+    renderReturns();
+    renderCustomers();
+    renderExpenses();
+    renderSettlements();
+    if (document.getElementById('view-reports').classList.contains('active')) renderSelectedReport();
+    if (document.getElementById('view-settings').classList.contains('active')) renderSettings();
+  }
+
+  function populateFilterDropdowns() {
+    const cats = [...new Set(STATE.products.map(p => p.Category).filter(Boolean))].sort();
+    const prodCatEl = document.getElementById('prodCatFilter');
+    const prevProdCat = prodCatEl.value;
+    prodCatEl.innerHTML = '<option value="">All Categories</option>' + cats.map(c => `<option>${esc(c)}</option>`).join('');
+    prodCatEl.value = prevProdCat;
+
+    const expCatEl = document.getElementById('expCatFilter');
+    const prevExpCat = expCatEl.value;
+    expCatEl.innerHTML = '<option value="">All Categories</option>' +
+      STATE.expenseCategories.map(c => `<option>${esc(c.Category_Name)}</option>`).join('');
+    expCatEl.value = prevExpCat;
+  }
+
+  // =========================================================================
+  // MODAL HELPERS
+  // =========================================================================
+  function openModal(title, bodyHtml, footerHtml, large = false) {
+    document.getElementById('modalTitle').textContent = title;
+    document.getElementById('modalBody').innerHTML = bodyHtml;
+    document.getElementById('modalFooter').innerHTML = footerHtml || '';
+    document.getElementById('appModalBox').classList.toggle('modal-lg', large);
+    document.getElementById('appModal').classList.add('open');
+  }
+
+  function closeModal() {
+    document.getElementById('appModal').classList.remove('open');
+  }
+
+  // =========================================================================
+  // 1. DASHBOARD RENDERING
+  // =========================================================================
+  function renderDashboard() {
+    const d = STATE.dashboard;
+    if (!d) return;
+    const k = d.kpis;
+    const cards = [
+      { label: 'Total Products', val: k.totalProducts, sub: 'Active catalog SKUs', cls: '' },
+      { label: 'Available Stock', val: k.totalAvailableStock + ' units', sub: 'Sellable on-hand', cls: '' },
+      { label: 'Stock Purchase Value', val: fmtINR(k.totalStockPurchaseValue), sub: 'Inventory at cost', cls: '' },
+      { label: 'Filtered Orders', val: k.totalOrders, sub: `${d.range.start} to ${d.range.end}`, cls: '' },
+      { label: 'Recognized Sales', val: fmtINR(k.totalSales), sub: 'Shipped + Delivered', cls: '' },
+      { label: 'Monthly Sales', val: fmtINR(k.monthlySales), sub: 'Current month', cls: '' },
+      { label: 'Monthly Gross Profit', val: fmtINR(k.monthlyGrossProfit), sub: 'Sales minus COGS', cls: k.monthlyGrossProfit >= 0 ? 'kpi-positive' : 'kpi-negative' },
+      { label: 'Monthly Net Profit', val: fmtINR(k.monthlyNetProfit), sub: 'After fees, returns & expenses', cls: k.monthlyNetProfit >= 0 ? 'kpi-positive' : 'kpi-negative' },
+      { label: 'Return Count', val: k.totalReturnCount, sub: 'Filtered period', cls: '' },
+      { label: 'Total Return Loss', val: fmtINR(k.totalReturnLoss), sub: 'Product + shipping losses', cls: 'kpi-negative' },
+      { label: 'Business Expenses', val: fmtINR(k.totalBusinessExpenses), sub: 'Filtered period', cls: '' },
+      { label: 'Supplier Outstanding', val: fmtINR(k.totalSupplierOutstanding), sub: 'Total payable balance', cls: k.totalSupplierOutstanding > 0 ? 'kpi-negative' : '' }
+    ];
+
+    document.getElementById('dashboardKpis').innerHTML = cards.map(c => `
+      <div class="kpi-card">
+        <div class="kpi-label">${esc(c.label)}</div>
+        <div class="kpi-value ${c.cls}">${esc(c.val)}</div>
+        <div class="kpi-sub">${esc(c.sub)}</div>
+      </div>
+    `).join('');
+
+    // Low Stock Alerts
+    document.getElementById('lowStockBadge').textContent = d.lowStockAlerts.length;
+    if (d.lowStockAlerts.length === 0) {
+      document.getElementById('lowStockContainer').innerHTML = '<div class="empty-state"><i class="fa-solid fa-check-circle"></i>All products are above minimum stock levels.</div>';
+    } else {
+      document.getElementById('lowStockContainer').innerHTML = `
+        <table>
+          <thead><tr><th>SKU</th><th>Product</th><th>Available</th><th>Min</th></tr></thead>
+          <tbody>${d.lowStockAlerts.map(a => `
+            <tr>
+              <td><strong>${esc(a.SKU)}</strong></td>
+              <td>${esc(a.Product_Name)}</td>
+              <td><span class="badge badge-danger">${a.Available_Stock}</span></td>
+              <td>${a.Minimum_Stock}</td>
+            </tr>`).join('')}
+          </tbody>
+        </table>`;
+    }
+
+    // Recent Transactions
+    if (d.recentTransactions.length === 0) {
+      document.getElementById('recentTxContainer').innerHTML = '<div class="empty-state"><i class="fa-solid fa-inbox"></i>No transactions recorded yet.</div>';
+    } else {
+      document.getElementById('recentTxContainer').innerHTML = `
+        <table>
+          <thead><tr><th>Date</th><th>Type</th><th>Description</th><th>Amount</th></tr></thead>
+          <tbody>${d.recentTransactions.map(t => `
+            <tr>
+              <td>${esc(t.date)}</td>
+              <td><span class="badge badge-info">${esc(t.type)}</span></td>
+              <td>${esc(t.desc)}</td>
+              <td><strong>${fmtINR(t.amount)}</strong></td>
+            </tr>`).join('')}
+          </tbody>
+        </table>`;
+    }
+
+    // Charts
+    const ctx1 = document.getElementById('revenueProfitChart').getContext('2d');
+    if (CHARTS.revProfit) CHARTS.revProfit.destroy();
+    CHARTS.revProfit = new Chart(ctx1, {
+      type: 'bar',
+      data: {
+        labels: d.monthlyTrend.map(m => m.month),
+        datasets: [
+          { label: 'Revenue (₹)', data: d.monthlyTrend.map(m => m.revenue), backgroundColor: '#2563eb', borderRadius: 6 },
+          { label: 'Net Profit (₹)', data: d.monthlyTrend.map(m => m.profit), backgroundColor: '#059669', borderRadius: 6 }
+        ]
+      },
+      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom' } } }
+    });
+
+    const ctx2 = document.getElementById('platformSalesChart').getContext('2d');
+    if (CHARTS.platform) CHARTS.platform.destroy();
+    const pLabels = Object.keys(d.platformSales);
+    const pVals = Object.values(d.platformSales);
+    CHARTS.platform = new Chart(ctx2, {
+      type: 'doughnut',
+      data: {
+        labels: pLabels,
+        datasets: [{ data: pVals, backgroundColor: ['#ec4899', '#f59e0b', '#2563eb', '#059669', '#64748b'] }]
+      },
+      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom' } } }
+    });
+  }
+
+  // =========================================================================
+  // 2. PRODUCTS MODULE
+  // =========================================================================
+  function renderProducts() {
+    const q = (document.getElementById('prodSearch').value || '').toLowerCase();
+    const cat = document.getElementById('prodCatFilter').value;
+    const list = STATE.products.filter(p => {
+      const matchQ = !q || [p.Product_ID, p.SKU, p.Product_Name, p.Brand].some(v => String(v || '').toLowerCase().includes(q));
+      const matchC = !cat || p.Category === cat;
+      return matchQ && matchC;
+    });
+
+    if (list.length === 0) {
+      document.getElementById('productsTableWrap').innerHTML = '<div class="empty-state"><i class="fa-solid fa-box-open"></i>No products found. Click "Add Product" to create one.</div>';
+      return;
+    }
+
+    document.getElementById('productsTableWrap').innerHTML = `
+      <table>
+        <thead><tr><th>ID / SKU</th><th>Product</th><th>Category</th><th>Purchase ₹</th><th>Selling ₹</th><th>Available</th><th>Status</th><th>Actions</th></tr></thead>
+        <tbody>${list.map(p => `
+          <tr>
+            <td><strong>${esc(p.Product_ID)}</strong><br><small style="color:var(--text-muted)">${esc(p.SKU)}</small></td>
+            <td><strong>${esc(p.Product_Name)}</strong><br><small style="color:var(--text-muted)">${esc(p.Brand)}</small></td>
+            <td>${esc(p.Category)}</td>
+            <td>${fmtINR(p.Default_Purchase_Price)}</td>
+            <td>${fmtINR(p.Default_Selling_Price)}</td>
+            <td><span class="badge ${Number(p.Available_Stock) <= Number(p.Minimum_Stock) ? 'badge-danger' : 'badge-success'}">${p.Available_Stock} ${esc(p.Unit)}</span></td>
+            <td><span class="badge ${p.Product_Status === 'Active' ? 'badge-info' : 'badge-muted'}">${esc(p.Product_Status)}</span></td>
+            <td>
+              <button class="btn btn-secondary btn-sm" onclick="viewProductDetails('${esc(p.Product_ID)}')"><i class="fa-solid fa-eye"></i></button>
+              <button class="btn btn-secondary btn-sm" onclick="openProductModal('${esc(p.Product_ID)}')"><i class="fa-solid fa-pen"></i></button>
+            </td>
+          </tr>`).join('')}
+        </tbody>
+      </table>`;
+  }
+
+  function openProductModal(productId) {
+    const p = productId ? STATE.products.find(x => x.Product_ID === productId) : null;
+    const existingCats = [...new Set(STATE.products.map(x => x.Category).filter(Boolean))];
+    const body = `
+      <form id="productForm" class="form-grid">
+        <input type="hidden" name="Product_ID" value="${esc(p?.Product_ID || '')}">
+        <div class="form-group"><label>SKU *</label><input class="form-control" name="SKU" required value="${esc(p?.SKU || '')}"></div>
+        <div class="form-group"><label>Product Name *</label><input class="form-control" name="Product_Name" required value="${esc(p?.Product_Name || '')}"></div>
+        <div class="form-group"><label>Brand</label><input class="form-control" name="Brand" value="${esc(p?.Brand || '')}"></div>
+        <div class="form-group">
+          <label>Category (type custom or choose)</label>
+          <input class="form-control" list="catList" name="Category" value="${esc(p?.Category || 'General')}">
+          <datalist id="catList">${existingCats.map(c => `<option value="${esc(c)}">`).join('')}</datalist>
+        </div>
+        <div class="form-group"><label>Unit</label><input class="form-control" name="Unit" value="${esc(p?.Unit || 'Pcs')}"></div>
+        <div class="form-group"><label>Status</label>
+          <select class="form-control" name="Product_Status">
+            <option ${p?.Product_Status !== 'Inactive' ? 'selected' : ''}>Active</option>
+            <option ${p?.Product_Status === 'Inactive' ? 'selected' : ''}>Inactive</option>
+          </select>
+        </div>
+        <div class="form-group"><label>Default Purchase Price (₹)</label><input type="number" step="0.01" class="form-control" name="Default_Purchase_Price" value="${p ? p.Default_Purchase_Price : 0}"></div>
+        <div class="form-group"><label>Default Selling Price (₹)</label><input type="number" step="0.01" class="form-control" name="Default_Selling_Price" value="${p ? p.Default_Selling_Price : 0}"></div>
+        <div class="form-group"><label>Minimum Stock Alert</label><input type="number" class="form-control" name="Minimum_Stock" value="${p ? p.Minimum_Stock : 5}"></div>
+        ${!p ? `<div class="form-group"><label>Opening Stock</label><input type="number" class="form-control" name="Opening_Stock" value="0"></div>` : ''}
+        <div class="form-group full"><label>Product Image (Upload to private Google Drive)</label>
+          <input type="file" accept="image/*" class="form-control" id="prodImageFile">
+          <input type="hidden" name="Image_URL" id="prodImageUrl" value="${esc(p?.Image_URL || '')}">
+          ${p?.Image_URL ? `<small>Current Image: <a href="${esc(p.Image_URL)}" target="_blank">View in Drive</a></small>` : ''}
+        </div>
+        <div class="form-group full"><label>Description</label><textarea class="form-control" name="Description" rows="2">${esc(p?.Description || '')}</textarea></div>
+        <div class="form-group full"><label>Notes</label><input class="form-control" name="Notes" value="${esc(p?.Notes || '')}"></div>
+      </form>`;
+    openModal(p ? 'Edit Product' : 'Add New Product', body,
+      `<button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+       <button class="btn btn-primary" onclick="submitProductForm()">Save Product</button>`);
+  }
+
+  async function readFileAsBase64(file) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(r.result);
+      r.onerror = () => reject(new Error('Failed to read file.'));
+      r.readAsDataURL(file);
+    });
+  }
+
+  async function submitProductForm() {
+    const form = document.getElementById('productForm');
+    if (!form.reportValidity()) return;
+    const data = Object.fromEntries(new FormData(form).entries());
+    const fileInput = document.getElementById('prodImageFile');
+    showLoading('Saving product...');
+    try {
+      if (fileInput && fileInput.files && fileInput.files[0]) {
+        const f = fileInput.files[0];
+        const b64 = await readFileAsBase64(f);
+        const up = await callServer('uploadFileToDrive', b64, f.name, f.type, 'Products');
+        data.Image_URL = up.url;
+      }
+      const res = await callServer('saveProduct', data);
+      closeModal();
+      toast(res.message);
+      await refreshAllData();
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      hideLoading();
+    }
+  }
+
+  async function viewProductDetails(productId) {
+    showLoading('Loading product history...');
+    try {
+      const res = await callServer('getProductDetails', productId);
+      const p = res.product;
+      const ps = res.profitSummary;
+      const body = `
+        <div class="kpi-grid" style="grid-template-columns:repeat(4,1fr);">
+          <div class="kpi-card"><div class="kpi-label">Current</div><div class="kpi-value">${p.Current_Stock}</div></div>
+          <div class="kpi-card"><div class="kpi-label">Reserved</div><div class="kpi-value">${p.Reserved_Stock}</div></div>
+          <div class="kpi-card"><div class="kpi-label">Available</div><div class="kpi-value">${p.Available_Stock}</div></div>
+          <div class="kpi-card"><div class="kpi-label">Net Profit</div><div class="kpi-value ${ps.netProductProfit >= 0 ? 'kpi-positive' : 'kpi-negative'}">${fmtINR(ps.netProductProfit)}</div></div>
+        </div>
+        <p style="font-size:13px;margin-bottom:12px;">
+          <strong>SKU:</strong> ${esc(p.SKU)} | <strong>Revenue:</strong> ${fmtINR(ps.totalRevenue)} |
+          <strong>COGS:</strong> ${fmtINR(ps.totalCogs)} | <strong>Fees/Ship:</strong> ${fmtINR(ps.totalDeductions)} |
+          <strong>Return Loss:</strong> ${fmtINR(ps.totalReturnLoss)}
+          ${p.Image_URL ? ` | <a href="${esc(p.Image_URL)}" target="_blank">View Drive Image</a>` : ''}
+        </p>
+        <h4 style="margin:10px 0 6px;">Recent Stock Movements (${res.movements.length})</h4>
+        <div class="table-wrap" style="max-height:180px;overflow:auto;">
+          <table><thead><tr><th>Date</th><th>Type</th><th>Ref</th><th>In</th><th>Out</th><th>Bal</th></tr></thead>
+          <tbody>${res.movements.slice(0,15).map(m => `<tr><td>${esc(m.Movement_Date)}</td><td>${esc(m.Movement_Type)}</td><td>${esc(m.Reference_ID)}</td><td>${m.Quantity_In}</td><td>${m.Quantity_Out}</td><td>${m.Balance_After}</td></tr>`).join('') || '<tr><td colspan="6">None</td></tr>'}</tbody></table>
+        </div>
+        <h4 style="margin:12px 0 6px;">Sales Orders (${res.orders.length}) & Returns (${res.returns.length})</h4>
+        <div class="table-wrap" style="max-height:180px;overflow:auto;">
+          <table><thead><tr><th>Date</th><th>Order ID</th><th>Platform</th><th>Qty</th><th>Gross</th><th>Status</th></tr></thead>
+          <tbody>${res.orders.slice(0,15).map(o => `<tr><td>${esc(o.Order_Date)}</td><td>${esc(o.Order_ID)}</td><td>${esc(o.Platform)}</td><td>${o.Quantity}</td><td>${fmtINR(o.Gross_Sales)}</td><td>${esc(o.Order_Status)}</td></tr>`).join('') || '<tr><td colspan="6">None</td></tr>'}</tbody></table>
+        </div>`;
+      openModal(`${p.Product_Name} (${p.Product_ID})`, body, '<button class="btn btn-secondary" onclick="closeModal()">Close</button>', true);
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      hideLoading();
+    }
+  }
+
+  // =========================================================================
+  // 3. SUPPLIERS & LEDGER MODULE
+  // =========================================================================
+  function renderSuppliers() {
+    const q = (document.getElementById('supSearch').value || '').toLowerCase();
+    const list = STATE.suppliers.filter(s => !q || [s.Supplier_ID, s.Shop_Name, s.City, s.Phone_Number].some(v => String(v || '').toLowerCase().includes(q)));
+    if (list.length === 0) {
+      document.getElementById('suppliersTableWrap').innerHTML = '<div class="empty-state"><i class="fa-solid fa-store"></i>No suppliers found.</div>';
+      return;
+    }
+    document.getElementById('suppliersTableWrap').innerHTML = `
+      <table>
+        <thead><tr><th>ID</th><th>Shop Name</th><th>Contact</th><th>Total Purchases</th><th>Amount Paid</th><th>Pending Balance</th><th>Actions</th></tr></thead>
+        <tbody>${list.map(s => `
+          <tr>
+            <td><strong>${esc(s.Supplier_ID)}</strong></td>
+            <td><strong>${esc(s.Shop_Name)}</strong><br><small style="color:var(--text-muted)">${esc(s.City)}</small></td>
+            <td>${esc(s.Contact_Person)}<br><small>${esc(s.Phone_Number)}</small></td>
+            <td>${fmtINR(s.Total_Purchases)}</td>
+            <td style="color:var(--success);font-weight:600;">${fmtINR(s.Total_Paid)}</td>
+            <td><span class="badge ${Number(s.Outstanding_Balance) > 0 ? 'badge-danger' : 'badge-success'}">${fmtINR(s.Outstanding_Balance)}</span></td>
+            <td>
+              <button class="btn btn-secondary btn-sm" onclick="viewSupplierLedger('${esc(s.Supplier_ID)}')">Ledger</button>
+              <button class="btn btn-secondary btn-sm" onclick="openSupplierModal('${esc(s.Supplier_ID)}')"><i class="fa-solid fa-pen"></i></button>
+            </td>
+          </tr>`).join('')}
+        </tbody>
+      </table>`;
+  }
+
+  function openSupplierModal(supplierId) {
+    const s = supplierId ? STATE.suppliers.find(x => x.Supplier_ID === supplierId) : null;
+    const body = `
+      <form id="supplierForm" class="form-grid">
+        <input type="hidden" name="Supplier_ID" value="${esc(s?.Supplier_ID || '')}">
+        <div class="form-group"><label>Shop Name *</label><input class="form-control" name="Shop_Name" required value="${esc(s?.Shop_Name || '')}"></div>
+        <div class="form-group"><label>Contact Person</label><input class="form-control" name="Contact_Person" value="${esc(s?.Contact_Person || '')}"></div>
+        <div class="form-group"><label>Phone Number</label><input class="form-control" name="Phone_Number" value="${esc(s?.Phone_Number || '')}"></div>
+        <div class="form-group"><label>Email</label><input class="form-control" name="Email" value="${esc(s?.Email || '')}"></div>
+        <div class="form-group"><label>City</label><input class="form-control" name="City" value="${esc(s?.City || '')}"></div>
+        <div class="form-group"><label>GSTIN</label><input class="form-control" name="GSTIN" value="${esc(s?.GSTIN || '')}"></div>
+        <div class="form-group full"><label>Address</label><input class="form-control" name="Address" value="${esc(s?.Address || '')}"></div>
+        <div class="form-group full"><label>Notes</label><input class="form-control" name="Notes" value="${esc(s?.Notes || '')}"></div>
+      </form>`;
+    openModal(s ? 'Edit Supplier' : 'Add Wholesale Supplier', body,
+      `<button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+       <button class="btn btn-primary" onclick="submitSupplierForm()">Save Supplier</button>`);
+  }
+
+  async function submitSupplierForm() {
+    const form = document.getElementById('supplierForm');
+    if (!form.reportValidity()) return;
+    const data = Object.fromEntries(new FormData(form).entries());
+    showLoading('Saving supplier...');
+    try {
+      const res = await callServer('saveSupplier', data);
+      closeModal();
+      toast(res.message);
+      await refreshAllData();
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      hideLoading();
+    }
+  }
+
+  async function viewSupplierLedger(supplierId) {
+    showLoading('Loading supplier ledger...');
+    try {
+      const res = await callServer('getSupplierLedger', supplierId);
+      const s = res.supplier;
+      const body = `
+        <div class="kpi-grid" style="grid-template-columns:repeat(3,1fr);">
+          <div class="kpi-card"><div class="kpi-label">Total Purchases</div><div class="kpi-value">${fmtINR(s.Total_Purchases)}</div></div>
+          <div class="kpi-card"><div class="kpi-label">Total Paid</div><div class="kpi-value kpi-positive">${fmtINR(s.Total_Paid)}</div></div>
+          <div class="kpi-card"><div class="kpi-label">Pending Balance</div><div class="kpi-value kpi-negative">${fmtINR(s.Outstanding_Balance)}</div></div>
+        </div>
+        <h4 style="margin:10px 0 6px;">Date-wise Transaction Ledger</h4>
+        <div class="table-wrap" style="max-height:220px;overflow:auto;">
+          <table><thead><tr><th>Date</th><th>Type</th><th>Reference</th><th>Debit (Bill)</th><th>Credit (Paid)</th></tr></thead>
+          <tbody>${res.timeline.map(t => `<tr><td>${esc(t.date)}</td><td>${esc(t.type)}</td><td>${esc(t.ref)}</td><td>${t.debit ? fmtINR(t.debit) : '-'}</td><td>${t.credit ? fmtINR(t.credit) : '-'}</td></tr>`).join('') || '<tr><td colspan="5">No transactions</td></tr>'}</tbody></table>
+        </div>
+        <h4 style="margin:12px 0 6px;">Product-wise Purchase History</h4>
+        <div class="table-wrap" style="max-height:180px;overflow:auto;">
+          <table><thead><tr><th>Date</th><th>Product</th><th>Qty</th><th>Unit Cost</th><th>Line Total</th></tr></thead>
+          <tbody>${res.purchaseItems.map(pi => `<tr><td>${esc(pi.Purchase_Date)}</td><td>${esc(pi.Product_Name)}</td><td>${pi.Quantity}</td><td>${fmtINR(pi.Unit_Cost)}</td><td>${fmtINR(pi.Line_Total)}</td></tr>`).join('') || '<tr><td colspan="5">No items</td></tr>'}</tbody></table>
+        </div>`;
+      openModal(`Ledger: ${s.Shop_Name} (${s.Supplier_ID})`, body,
+        `<button class="btn btn-primary" onclick="closeModal();openPaymentModal('${esc(s.Supplier_ID)}')">Record Payment</button>
+         <button class="btn btn-secondary" onclick="closeModal()">Close</button>`, true);
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      hideLoading();
+    }
+  }
+
+  // =========================================================================
+  // 4. PURCHASES MODULE (MULTI-PRODUCT INVOICE)
+  // =========================================================================
+  function renderPurchases() {
+    const q = (document.getElementById('purSearch').value || '').toLowerCase();
+    const list = STATE.purchases.filter(p => !q || [p.Purchase_ID, p.Invoice_Number, p.Shop_Name].some(v => String(v || '').toLowerCase().includes(q)));
+    if (list.length === 0) {
+      document.getElementById('purchasesTableWrap').innerHTML = '<div class="empty-state"><i class="fa-solid fa-file-invoice"></i>No purchases recorded.</div>';
+      return;
+    }
+    document.getElementById('purchasesTableWrap').innerHTML = `
+      <table>
+        <thead><tr><th>ID</th><th>Date</th><th>Invoice</th><th>Supplier</th><th>Grand Total</th><th>Paid</th><th>Outstanding</th><th>Status</th></tr></thead>
+        <tbody>${list.slice().reverse().map(p => `
+          <tr>
+            <td><strong>${esc(p.Purchase_ID)}</strong></td>
+            <td>${esc(p.Purchase_Date)}</td>
+            <td>${esc(p.Invoice_Number)}</td>
+            <td>${esc(p.Shop_Name)}</td>
+            <td><strong>${fmtINR(p.Grand_Total)}</strong></td>
+            <td>${fmtINR(p.Amount_Paid)}</td>
+            <td>${fmtINR(p.Outstanding_Amount)}</td>
+            <td><span class="badge ${p.Payment_Status === 'Paid' ? 'badge-success' : (p.Payment_Status === 'Partial' ? 'badge-warning' : 'badge-danger')}">${esc(p.Payment_Status)}</span></td>
+          </tr>`).join('')}
+        </tbody>
+      </table>`;
+  }
+
+  function openPurchaseModal() {
+    if (!STATE.suppliers.length || !STATE.products.length) {
+      toast('Add at least one Supplier and one Product first.', 'error');
+      return;
+    }
+    const body = `
+      <form id="purchaseForm">
+        <div class="form-grid" style="margin-bottom:14px;">
+          <div class="form-group"><label>Purchase Date *</label><input type="date" class="form-control" name="Purchase_Date" required value="${todayISO()}"></div>
+          <div class="form-group"><label>Supplier / Shop *</label>
+            <select class="form-control" name="Supplier_ID" required>
+              ${STATE.suppliers.map(s => `<option value="${esc(s.Supplier_ID)}">${esc(s.Shop_Name)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-group"><label>Invoice Number *</label><input class="form-control" name="Invoice_Number" required placeholder="INV-001"></div>
+          <div class="form-group"><label>Payment Mode</label>
+            <select class="form-control" name="Payment_Mode"><option>UPI</option><option>Bank Transfer</option><option>Cash</option><option>Credit</option></select>
+          </div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <strong>Line Items</strong>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="addPurchaseLineRow()"><i class="fa-solid fa-plus"></i> Add Product Line</button>
+        </div>
+        <div id="purchaseLinesContainer"></div>
+        <div class="form-grid" style="margin-top:14px;">
+          <div class="form-group"><label>Additional Charges (₹)</label><input type="number" step="0.01" class="form-control" name="Additional_Charges" id="purAddChg" value="0" oninput="recalcPurchaseTotals()"></div>
+          <div class="form-group"><label>Discount (₹)</label><input type="number" step="0.01" class="form-control" name="Discount" id="purDisc" value="0" oninput="recalcPurchaseTotals()"></div>
+          <div class="form-group"><label>Amount Paid Now (₹)</label><input type="number" step="0.01" class="form-control" name="Amount_Paid" id="purPaid" value="0" oninput="recalcPurchaseTotals()"></div>
+          <div class="form-group"><label>Notes</label><input class="form-control" name="Notes"></div>
+        </div>
+        <div id="purSummaryBox" style="margin-top:12px;padding:12px;background:var(--royal-50);border-radius:8px;font-size:13.5px;"></div>
+      </form>`;
+    openModal('Record Stock Purchase', body,
+      `<button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+       <button class="btn btn-primary" onclick="submitPurchaseForm()">Save Purchase & Add Stock</button>`, true);
+    addPurchaseLineRow();
+  }
+
+  function addPurchaseLineRow() {
+    const c = document.getElementById('purchaseLinesContainer');
+    const row = document.createElement('div');
+    row.className = 'pur-line-row';
+    row.style.cssText = 'display:grid;grid-template-columns:2fr 1fr 1fr 1fr auto;gap:8px;margin-bottom:8px;align-items:center;';
+    row.innerHTML = `
+      <select class="form-control pur-prod" onchange="onPurProdChange(this)">
+        ${STATE.products.map(p => `<option value="${esc(p.Product_ID)}" data-cost="${p.Default_Purchase_Price}">${esc(p.Product_Name)} (${esc(p.SKU)})</option>`).join('')}
+      </select>
+      <input type="number" class="form-control pur-qty" min="1" value="1" placeholder="Qty" oninput="recalcPurchaseTotals()">
+      <input type="number" step="0.01" class="form-control pur-cost" value="${STATE.products[0]?.Default_Purchase_Price || 0}" placeholder="Unit ₹" oninput="recalcPurchaseTotals()">
+      <span class="pur-line-tot" style="font-weight:700;font-size:13px;">₹0</span>
+      <button type="button" class="btn btn-danger btn-sm" onclick="this.parentElement.remove();recalcPurchaseTotals()"><i class="fa-solid fa-trash"></i></button>`;
+    c.appendChild(row);
+    recalcPurchaseTotals();
+  }
+
+  function onPurProdChange(sel) {
+    const cost = sel.options[sel.selectedIndex].dataset.cost || 0;
+    sel.parentElement.querySelector('.pur-cost').value = cost;
+    recalcPurchaseTotals();
+  }
+
+  function recalcPurchaseTotals() {
+    let sub = 0;
+    document.querySelectorAll('.pur-line-row').forEach(r => {
+      const q = Number(r.querySelector('.pur-qty').value) || 0;
+      const c = Number(r.querySelector('.pur-cost').value) || 0;
+      const lt = q * c;
+      sub += lt;
+      r.querySelector('.pur-line-tot').textContent = fmtINR(lt);
+    });
+    const add = Number(document.getElementById('purAddChg')?.value) || 0;
+    const disc = Number(document.getElementById('purDisc')?.value) || 0;
+    const paid = Number(document.getElementById('purPaid')?.value) || 0;
+    const grand = sub + add - disc;
+    const out = Math.max(0, grand - paid);
+    document.getElementById('purSummaryBox').innerHTML = `
+      <strong>Subtotal:</strong> ${fmtINR(sub)} &nbsp;|&nbsp;
+      <strong>Grand Total:</strong> ${fmtINR(grand)} &nbsp;|&nbsp;
+      <strong>Remaining Balance:</strong> <span style="color:var(--danger);font-weight:700;">${fmtINR(out)}</span>`;
+  }
+
+  async function submitPurchaseForm() {
+    const form = document.getElementById('purchaseForm');
+    if (!form.reportValidity()) return;
+    const fd = Object.fromEntries(new FormData(form).entries());
+    const items = [];
+    document.querySelectorAll('.pur-line-row').forEach(r => {
+      items.push({
+        Product_ID: r.querySelector('.pur-prod').value,
+        Quantity: r.querySelector('.pur-qty').value,
+        Unit_Cost: r.querySelector('.pur-cost').value
+      });
+    });
+    fd.items = items;
+    showLoading('Saving purchase and updating stock...');
+    try {
+      const res = await callServer('savePurchase', fd);
+      closeModal();
+      toast(res.message);
+      await refreshAllData();
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      hideLoading();
+    }
+  }
+
+  // =========================================================================
+  // 5. SUPPLIER PAYMENTS MODULE
+  // =========================================================================
+  function renderPayments() {
+    const q = (document.getElementById('paySearch').value || '').toLowerCase();
+    const list = STATE.supplierPayments.filter(p => !q || [p.Payment_ID, p.Shop_Name, p.Transaction_Reference].some(v => String(v || '').toLowerCase().includes(q)));
+    if (list.length === 0) {
+      document.getElementById('paymentsTableWrap').innerHTML = '<div class="empty-state"><i class="fa-solid fa-money-bill-transfer"></i>No supplier payments recorded.</div>';
+      return;
+    }
+    document.getElementById('paymentsTableWrap').innerHTML = `
+      <table>
+        <thead><tr><th>Payment ID</th><th>Date</th><th>Supplier</th><th>Bill Ref</th><th>Amount</th><th>Mode</th><th>Tx Reference</th></tr></thead>
+        <tbody>${list.slice().reverse().map(p => `
+          <tr>
+            <td><strong>${esc(p.Payment_ID)}</strong></td>
+            <td>${esc(p.Payment_Date)}</td>
+            <td>${esc(p.Shop_Name)}</td>
+            <td>${esc(p.Purchase_ID)}</td>
+            <td><strong style="color:var(--success);">${fmtINR(p.Payment_Amount)}</strong></td>
+            <td>${esc(p.Payment_Mode)}</td>
+            <td>${esc(p.Transaction_Reference)}</td>
+          </tr>`).join('')}
+        </tbody>
+      </table>`;
+  }
+
+  function openPaymentModal(preselectSupplierId) {
+    if (!STATE.suppliers.length) { toast('Add a supplier first.', 'error'); return; }
+    const body = `
+      <form id="paymentForm" class="form-grid">
+        <div class="form-group"><label>Payment Date *</label><input type="date" class="form-control" name="Payment_Date" required value="${todayISO()}"></div>
+        <div class="form-group"><label>Supplier *</label>
+          <select class="form-control" name="Supplier_ID" id="paySupSel" onchange="onPaySupChange()" required>
+            ${STATE.suppliers.map(s => `<option value="${esc(s.Supplier_ID)}" ${s.Supplier_ID === preselectSupplierId ? 'selected' : ''}>${esc(s.Shop_Name)} (Bal: ${fmtINR(s.Outstanding_Balance)})</option>`).join('')}
+          </select>
+        </div>
+        <div class="form-group"><label>Allocate to Bill</label>
+          <select class="form-control" name="Purchase_ID" id="payBillSel"><option value="AUTO">Auto-allocate (Oldest Bills First)</option></select>
+        </div>
+        <div class="form-group"><label>Payment Amount (₹) *</label><input type="number" step="0.01" min="0.01" class="form-control" name="Payment_Amount" required></div>
+        <div class="form-group"><label>Payment Mode</label>
+          <select class="form-control" name="Payment_Mode"><option>UPI</option><option>Bank Transfer</option><option>Cash</option><option>Other</option></select>
+        </div>
+        <div class="form-group"><label>Transaction Reference (Unique)</label><input class="form-control" name="Transaction_Reference" placeholder="UTR / Ref No."></div>
+        <div class="form-group full">
+          <label><input type="checkbox" name="Allow_Advance" value="true"> Allow Advance Payment (if amount exceeds outstanding balance)</label>
+        </div>
+        <div class="form-group full"><label>Notes</label><input class="form-control" name="Payment_Notes"></div>
+      </form>`;
+    openModal('Record Supplier Payment', body,
+      `<button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+       <button class="btn btn-primary" onclick="submitPaymentForm()">Record Payment</button>`);
+    onPaySupChange();
+  }
+
+  function onPaySupChange() {
+    const supId = document.getElementById('paySupSel').value;
+    const bills = STATE.purchases.filter(p => p.Supplier_ID === supId && Number(p.Outstanding_Amount) > 0);
+    document.getElementById('payBillSel').innerHTML = '<option value="AUTO">Auto-allocate (Oldest Bills First)</option>' +
+      bills.map(b => `<option value="${esc(b.Purchase_ID)}">${esc(b.Purchase_ID)} (${esc(b.Invoice_Number)}) - Due: ${fmtINR(b.Outstanding_Amount)}</option>`).join('');
+  }
+
+  async function submitPaymentForm() {
+    const form = document.getElementById('paymentForm');
+    if (!form.reportValidity()) return;
+    const data = Object.fromEntries(new FormData(form).entries());
+    data.Allow_Advance = form.querySelector('[name="Allow_Advance"]').checked;
+    showLoading('Recording payment...');
+    try {
+      const res = await callServer('saveSupplierPayment', data);
+      closeModal();
+      toast(res.message);
+      await refreshAllData();
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      hideLoading();
+    }
+  }
+
+  // =========================================================================
+  // 6. STOCK LEDGER & ADJUSTMENTS
+  // =========================================================================
+  function renderStockSummary() {
+    if (!STATE.products.length) {
+      document.getElementById('stockSummaryWrap').innerHTML = '<div class="empty-state">No products found.</div>';
+      return;
+    }
+    document.getElementById('stockSummaryWrap').innerHTML = `
+      <table>
+        <thead><tr><th>SKU</th><th>Product</th><th>Opening</th><th>Current On-Hand</th><th>Reserved</th><th>Available</th><th>Damaged</th></tr></thead>
+        <tbody>${STATE.products.map(p => `
+          <tr>
+            <td><strong>${esc(p.SKU)}</strong></td>
+            <td>${esc(p.Product_Name)}</td>
+            <td>${p.Opening_Stock}</td>
+            <td><strong>${p.Current_Stock}</strong></td>
+            <td><span class="badge badge-warning">${p.Reserved_Stock}</span></td>
+            <td><span class="badge ${Number(p.Available_Stock) <= Number(p.Minimum_Stock) ? 'badge-danger' : 'badge-success'}">${p.Available_Stock}</span></td>
+            <td><span class="badge badge-muted">${p.Damaged_Stock}</span></td>
+          </tr>`).join('')}
+        </tbody>
+      </table>`;
+  }
+
+  function renderStockMovements() {
+    const q = (document.getElementById('movSearch').value || '').toLowerCase();
+    const list = STATE.stockMovements.filter(m => !q || [m.Product_Name, m.Reference_ID, m.Movement_Type].some(v => String(v || '').toLowerCase().includes(q)));
+    if (!list.length) {
+      document.getElementById('stockMovementsWrap').innerHTML = '<div class="empty-state">No stock movements recorded.</div>';
+      return;
+    }
+    document.getElementById('stockMovementsWrap').innerHTML = `
+      <table>
+        <thead><tr><th>Date</th><th>Product</th><th>Type</th><th>Reference</th><th>In</th><th>Out</th><th>Balance</th><th>Notes</th></tr></thead>
+        <tbody>${list.slice().reverse().slice(0, 100).map(m => `
+          <tr>
+            <td>${esc(m.Movement_Date)}</td>
+            <td>${esc(m.Product_Name)}</td>
+            <td><span class="badge badge-info">${esc(m.Movement_Type)}</span></td>
+            <td>${esc(m.Reference_ID)}</td>
+            <td style="color:var(--success);font-weight:700;">${m.Quantity_In || '-'}</td>
+            <td style="color:var(--danger);font-weight:700;">${m.Quantity_Out || '-'}</td>
+            <td><strong>${m.Balance_After}</strong></td>
+            <td><small>${esc(m.Movement_Notes)}</small></td>
+          </tr>`).join('')}
+        </tbody>
+      </table>`;
+  }
+
+  function openAdjustmentModal() {
+    if (!STATE.products.length) { toast('Add a product first.', 'error'); return; }
+    const body = `
+      <form id="adjForm" class="form-grid">
+        <div class="form-group"><label>Date</label><input type="date" class="form-control" name="Adjustment_Date" value="${todayISO()}"></div>
+        <div class="form-group"><label>Product *</label>
+          <select class="form-control" name="Product_ID" required>
+            ${STATE.products.map(p => `<option value="${esc(p.Product_ID)}">${esc(p.Product_Name)} (Avail: ${p.Available_Stock})</option>`).join('')}
+          </select>
+        </div>
+        <div class="form-group"><label>Adjustment Type *</label>
+          <select class="form-control" name="Adjustment_Type" required>
+            <option>Stock Addition</option><option>Stock Deduction</option><option>Damaged Write-off</option>
+          </select>
+        </div>
+        <div class="form-group"><label>Quantity *</label><input type="number" min="1" class="form-control" name="Quantity" required value="1"></div>
+        <div class="form-group full"><label>Reason *</label><input class="form-control" name="Reason" required placeholder="Physical count reconciliation / damage"></div>
+      </form>`;
+    openModal('Manual Stock Adjustment', body,
+      `<button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+       <button class="btn btn-primary" onclick="submitAdjustmentForm()">Save Adjustment</button>`);
+  }
+
+  async function submitAdjustmentForm() {
+    const form = document.getElementById('adjForm');
+    if (!form.reportValidity()) return;
+    showLoading('Applying stock adjustment...');
+    try {
+      const res = await callServer('saveStockAdjustment', Object.fromEntries(new FormData(form).entries()));
+      closeModal();
+      toast(res.message);
+      await refreshAllData();
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      hideLoading();
+    }
+  }
+
+  // =========================================================================
+  // 7. ORDERS MODULE
+  // =========================================================================
+  function renderOrders() {
+    const q = (document.getElementById('ordSearch').value || '').toLowerCase();
+    const plat = document.getElementById('ordPlatformFilter').value;
+    const st = document.getElementById('ordStatusFilter').value;
+    const list = STATE.orders.filter(o => {
+      const mQ = !q || [o.Order_ID, o.Marketplace_Order_ID, o.Product_Name, o.Customer_Name].some(v => String(v || '').toLowerCase().includes(q));
+      const mP = !plat || o.Platform === plat;
+      const mS = !st || o.Order_Status === st;
+      return mQ && mP && mS;
+    });
+
+    if (!list.length) {
+      document.getElementById('ordersTableWrap').innerHTML = '<div class="empty-state"><i class="fa-solid fa-cart-shopping"></i>No orders found.</div>';
+      return;
+    }
+
+    document.getElementById('ordersTableWrap').innerHTML = `
+      <table>
+        <thead><tr><th>Order ID</th><th>Date</th><th>Platform</th><th>Product</th><th>Qty</th><th>Gross Sales</th><th>Est. Profit</th><th>Status</th><th>Actions</th></tr></thead>
+        <tbody>${list.slice().reverse().map(o => {
+          const cogs = Number(o.Quantity) * Number(o.Purchase_Cost_Per_Unit);
+          const profit = Number(o.Gross_Sales) - cogs - Number(o.Platform_Fees) - Number(o.Forward_Shipping) - Number(o.Other_Deductions);
+          const badgeCls = o.Order_Status === 'Delivered' ? 'badge-success' : (o.Order_Status === 'Cancelled' || o.Order_Status === 'Returned' ? 'badge-danger' : 'badge-info');
+          return `
+            <tr>
+              <td><strong>${esc(o.Order_ID)}</strong><br><small style="color:var(--text-muted)">${esc(o.Marketplace_Order_ID)}</small></td>
+              <td>${esc(o.Order_Date)}</td>
+              <td>${esc(o.Platform)}</td>
+              <td>${esc(o.Product_Name)}</td>
+              <td>${o.Quantity}</td>
+              <td><strong>${fmtINR(o.Gross_Sales)}</strong></td>
+              <td style="color:${profit >= 0 ? 'var(--success)' : 'var(--danger)'};font-weight:700;">${fmtINR(profit)}</td>
+              <td><span class="badge ${badgeCls}">${esc(o.Order_Status)}</span></td>
+              <td>
+                <select class="form-control" style="width:120px;padding:4px 6px;font-size:12px;" onchange="changeOrderStatus('${esc(o.Order_ID)}', this.value, '${esc(o.Order_Status)}')">
+                  ${['Ordered','Packed','Shipped','Delivered','Cancelled'].map(s => `<option ${o.Order_Status === s ? 'selected' : ''}>${s}</option>`).join('')}
+                  ${o.Order_Status === 'Returned' || o.Order_Status === 'Return Requested' ? `<option selected>${esc(o.Order_Status)}</option>` : ''}
+                </select>
+              </td>
+            </tr>`;
+        }).join('')}
+        </tbody>
+      </table>`;
+  }
+
+  function openOrderModal() {
+    if (!STATE.products.length) { toast('Add a product first.', 'error'); return; }
+    const body = `
+      <form id="orderForm" class="form-grid">
+        <div class="form-group"><label>Order Date *</label><input type="date" class="form-control" name="Order_Date" required value="${todayISO()}"></div>
+        <div class="form-group"><label>Platform *</label>
+          <select class="form-control" name="Platform" required>
+            <option>Meesho</option><option>Amazon</option><option>Flipkart</option><option>Direct Sales</option><option>Other</option>
+          </select>
+        </div>
+        <div class="form-group"><label>Marketplace Order ID</label><input class="form-control" name="Marketplace_Order_ID" placeholder="e.g. MSH-987654"></div>
+        <div class="form-group"><label>Product *</label>
+          <select class="form-control" name="Product_ID" id="ordProdSel" onchange="onOrdProdChange()" required>
+            ${STATE.products.filter(p => p.Product_Status !== 'Inactive').map(p => `<option value="${esc(p.Product_ID)}" data-cost="${p.Default_Purchase_Price}" data-sell="${p.Default_Selling_Price}" data-avail="${p.Available_Stock}">${esc(p.Product_Name)} (Avail: ${p.Available_Stock})</option>`).join('')}
+          </select>
+        </div>
+        <div class="form-group"><label>Quantity *</label><input type="number" min="1" class="form-control" name="Quantity" id="ordQty" value="1" required oninput="recalcOrderProfit()"></div>
+        <div class="form-group"><label>Selling Price / Unit (₹) *</label><input type="number" step="0.01" class="form-control" name="Selling_Price_Per_Unit" id="ordSell" required oninput="recalcOrderProfit()"></div>
+        <div class="form-group"><label>Purchase Cost / Unit (₹)</label><input type="number" step="0.01" class="form-control" name="Purchase_Cost_Per_Unit" id="ordCost" oninput="recalcOrderProfit()"></div>
+        <div class="form-group"><label>Platform Commission / Fees (₹)</label><input type="number" step="0.01" class="form-control" name="Platform_Fees" id="ordFee" value="0" oninput="recalcOrderProfit()"></div>
+        <div class="form-group"><label>Forward Shipping (₹)</label><input type="number" step="0.01" class="form-control" name="Forward_Shipping" id="ordShip" value="0" oninput="recalcOrderProfit()"></div>
+        <div class="form-group"><label>Other Deductions (₹)</label><input type="number" step="0.01" class="form-control" name="Other_Deductions" id="ordOther" value="0" oninput="recalcOrderProfit()"></div>
+        <div class="form-group"><label>Customer Name</label><input class="form-control" name="Customer_Name"></div>
+        <div class="form-group"><label>Customer Phone</label><input class="form-control" name="Customer_Phone"></div>
+        <div class="form-group full"><label>Notes</label><input class="form-control" name="Notes"></div>
+        <div class="form-group full"><div id="ordProfitPreview" style="padding:10px;background:var(--royal-50);border-radius:8px;font-size:13px;"></div></div>
+      </form>`;
+    openModal('Create New Order', body,
+      `<button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+       <button class="btn btn-primary" onclick="submitOrderForm()">Save Order & Reserve Stock</button>`);
+    onOrdProdChange();
+  }
+
+  function onOrdProdChange() {
+    const sel = document.getElementById('ordProdSel');
+    const opt = sel.options[sel.selectedIndex];
+    document.getElementById('ordCost').value = opt.dataset.cost || 0;
+    document.getElementById('ordSell').value = opt.dataset.sell || 0;
+    recalcOrderProfit();
+  }
+
+  function recalcOrderProfit() {
+    const q = Number(document.getElementById('ordQty').value) || 0;
+    const sell = Number(document.getElementById('ordSell').value) || 0;
+    const cost = Number(document.getElementById('ordCost').value) || 0;
+    const fee = Number(document.getElementById('ordFee').value) || 0;
+    const ship = Number(document.getElementById('ordShip').value) || 0;
+    const oth = Number(document.getElementById('ordOther').value) || 0;
+    const gross = q * sell;
+    const net = gross - (q * cost) - fee - ship - oth;
+    document.getElementById('ordProfitPreview').innerHTML = `<strong>Gross Sales:</strong> ${fmtINR(gross)} &nbsp;|&nbsp; <strong>Estimated Net Profit:</strong> <strong style="color:${net >= 0 ? 'var(--success)' : 'var(--danger)'}">${fmtINR(net)}</strong>`;
+  }
+
+  async function submitOrderForm() {
+    const form = document.getElementById('orderForm');
+    if (!form.reportValidity()) return;
+    showLoading('Creating order and allocating stock...');
+    try {
+      const res = await callServer('saveOrder', Object.fromEntries(new FormData(form).entries()));
+      closeModal();
+      toast(res.message);
+      await refreshAllData();
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      hideLoading();
+    }
+  }
+
+  async function changeOrderStatus(orderId, newStatus, oldStatus) {
+    if (newStatus === oldStatus) return;
+    showLoading(`Updating order ${orderId} to ${newStatus}...`);
+    try {
+      const res = await callServer('updateOrderStatus', orderId, newStatus, {});
+      toast(res.message);
+      await refreshAllData();
+    } catch (e) {
+      toast(e.message, 'error');
+      renderOrders();
+    } finally {
+      hideLoading();
+    }
+  }
+
+  function exportOrdersCsv() {
+    const headers = ['Order_ID', 'Marketplace_Order_ID', 'Order_Date', 'Platform', 'Product_Name', 'Quantity', 'Gross_Sales', 'Platform_Fees', 'Forward_Shipping', 'Order_Status'];
+    const rows = STATE.orders.map(o => headers.map(h => o[h]));
+    downloadCsv('GN_Orders.csv', headers, rows);
+  }
+
+  // =========================================================================
+  // 8. PACKING MODULE
+  // =========================================================================
+  function renderPacking() {
+    const pending = STATE.orders.filter(o => o.Order_Status === 'Ordered');
+    document.getElementById('pendingPackingWrap').innerHTML = pending.length === 0
+      ? '<div class="empty-state">No orders waiting to be packed.</div>'
+      : `<table><thead><tr><th>Order ID</th><th>Date</th><th>Platform</th><th>Product</th><th>Qty</th><th>Action</th></tr></thead>
+         <tbody>${pending.map(o => `
+           <tr>
+             <td><strong>${esc(o.Order_ID)}</strong></td><td>${esc(o.Order_Date)}</td><td>${esc(o.Platform)}</td>
+             <td>${esc(o.Product_Name)}</td><td>${o.Quantity}</td>
+             <td><button class="btn btn-primary btn-sm" onclick="openPackingModal('${esc(o.Order_ID)}')">Pack Order</button></td>
+           </tr>`).join('')}</tbody></table>`;
+
+    document.getElementById('packingHistoryWrap').innerHTML = STATE.packing.length === 0
+      ? '<div class="empty-state">No packing records yet.</div>'
+      : `<table><thead><tr><th>Packing ID</th><th>Date</th><th>Order ID</th><th>Platform</th><th>Product</th><th>Material</th><th>Cost</th><th>Status</th></tr></thead>
+         <tbody>${STATE.packing.slice().reverse().map(pk => `
+           <tr>
+             <td><strong>${esc(pk.Packing_ID)}</strong></td><td>${esc(pk.Packing_Date)}</td><td>${esc(pk.Order_ID)}</td>
+             <td>${esc(pk.Platform)}</td><td>${esc(pk.Product_Name)} (x${pk.Quantity})</td><td>${esc(pk.Packing_Material)}</td>
+             <td>${fmtINR(pk.Total_Packing_Cost)}</td><td><span class="badge badge-info">${esc(pk.Packing_Status)}</span></td>
+           </tr>`).join('')}</tbody></table>`;
+  }
+
+  function openPackingModal(orderId) {
+    const o = STATE.orders.find(x => x.Order_ID === orderId);
+    const body = `
+      <form id="packingForm" class="form-grid">
+        <input type="hidden" name="Order_ID" value="${esc(orderId)}">
+        <div class="form-group"><label>Packing Date *</label><input type="date" class="form-control" name="Packing_Date" required value="${todayISO()}"></div>
+        <div class="form-group"><label>Order</label><input class="form-control" disabled value="${esc(o.Order_ID)} - ${esc(o.Product_Name)} (x${o.Quantity})"></div>
+        <div class="form-group"><label>Packing Material *</label><input class="form-control" name="Packing_Material" required value="Poly Mailer + Tape"></div>
+        <div class="form-group"><label>Material Quantity</label><input type="number" step="0.1" class="form-control" name="Material_Quantity" value="1"></div>
+        <div class="form-group"><label>Material Unit Cost (₹)</label><input type="number" step="0.01" class="form-control" name="Material_Unit_Cost" value="5"></div>
+        <div class="form-group"><label>Status</label>
+          <select class="form-control" name="Packing_Status"><option>Ready for Dispatch</option><option>Packed</option></select>
+        </div>
+        <div class="form-group full"><label>Packed By / Notes</label><input class="form-control" name="Notes" placeholder="Packed by Admin"></div>
+      </form>`;
+    openModal('Record Order Packing', body,
+      `<button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+       <button class="btn btn-primary" onclick="submitPackingForm()">Confirm Packed</button>`);
+  }
+
+  async function submitPackingForm() {
+    const form = document.getElementById('packingForm');
+    if (!form.reportValidity()) return;
+    showLoading('Recording packing...');
+    try {
+      const res = await callServer('savePacking', Object.fromEntries(new FormData(form).entries()));
+      closeModal();
+      toast(res.message);
+      await refreshAllData();
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      hideLoading();
+    }
+  }
+
+  // =========================================================================
+  // 9. CUSTOMER RETURNS MODULE
+  // =========================================================================
+  function renderReturns() {
+    const q = (document.getElementById('retSearch').value || '').toLowerCase();
+    const list = STATE.returns.filter(r => !q || [r.Return_ID, r.Original_Order_ID, r.Product_Name, r.Return_Reason].some(v => String(v || '').toLowerCase().includes(q)));
+    document.getElementById('returnsTableWrap').innerHTML = !list.length
+      ? '<div class="empty-state"><i class="fa-solid fa-rotate-left"></i>No customer returns recorded.</div>'
+      : `<table>
+          <thead><tr><th>Return ID</th><th>Order ID</th><th>Date</th><th>Product</th><th>Qty</th><th>Condition</th><th>Restocked</th><th>Damaged</th><th>Total Loss</th></tr></thead>
+          <tbody>${list.slice().reverse().map(r => `
+            <tr>
+              <td><strong>${esc(r.Return_ID)}</strong></td><td>${esc(r.Original_Order_ID)}</td><td>${esc(r.Return_Date)}</td>
+              <td>${esc(r.Product_Name)}</td><td>${r.Return_Quantity}</td><td>${esc(r.Product_Condition)}</td>
+              <td><span class="badge badge-success">${r.Restockable_Quantity}</span></td>
+              <td><span class="badge badge-danger">${r.Damaged_Quantity}</span></td>
+              <td><strong style="color:var(--danger);">${fmtINR(r.Total_Return_Loss)}</strong></td>
+            </tr>`).join('')}</tbody></table>`;
+  }
+
+  function openReturnModal() {
+    const eligible = STATE.orders.filter(o => o.Order_Status !== 'Cancelled');
+    if (!eligible.length) { toast('No orders available for return.', 'error'); return; }
+    const body = `
+      <form id="returnForm" class="form-grid">
+        <div class="form-group"><label>Return Date *</label><input type="date" class="form-control" name="Return_Date" required value="${todayISO()}"></div>
+        <div class="form-group"><label>Original Order *</label>
+          <select class="form-control" name="Original_Order_ID" id="retOrdSel" onchange="onRetOrdChange()" required>
+            ${eligible.map(o => `<option value="${esc(o.Order_ID)}" data-qty="${o.Quantity}" data-cost="${o.Purchase_Cost_Per_Unit}" data-ship="${o.Forward_Shipping}">${esc(o.Order_ID)} - ${esc(o.Platform)} - ${esc(o.Product_Name)} (Qty: ${o.Quantity})</option>`).join('')}
+          </select>
+        </div>
+        <div class="form-group"><label>Return Quantity *</label><input type="number" min="1" class="form-control" name="Return_Quantity" id="retQty" value="1" required oninput="recalcReturnLoss()"></div>
+        <div class="form-group"><label>Product Condition *</label>
+          <select class="form-control" name="Product_Condition">
+            <option>Sealed and sellable</option><option>Opened but working</option><option>Damaged</option>
+            <option>Wrong product received</option><option>Missing parts</option><option>Needs inspection</option>
+          </select>
+        </div>
+        <div class="form-group"><label>Restockable Quantity (Sellable)</label><input type="number" min="0" class="form-control" name="Restockable_Quantity" id="retRestock" value="0"></div>
+        <div class="form-group"><label>Damaged Quantity (Non-sellable)</label><input type="number" min="0" class="form-control" name="Damaged_Quantity" id="retDamaged" value="0"></div>
+        <div class="form-group"><label>Product Cost Loss (₹)</label><input type="number" step="0.01" class="form-control" name="Product_Cost_Loss" id="retProdLoss" value="0" oninput="recalcReturnLoss()"></div>
+        <div class="form-group"><label>Forward Shipping Loss (₹)</label><input type="number" step="0.01" class="form-control" name="Forward_Shipping_Loss" id="retFwdLoss" value="0" oninput="recalcReturnLoss()"></div>
+        <div class="form-group"><label>Return Shipping Charge (₹)</label><input type="number" step="0.01" class="form-control" name="Return_Shipping_Charge" id="retRevShip" value="0" oninput="recalcReturnLoss()"></div>
+        <div class="form-group"><label>Other Loss (₹)</label><input type="number" step="0.01" class="form-control" name="Other_Loss" id="retOthLoss" value="0" oninput="recalcReturnLoss()"></div>
+        <div class="form-group"><label>Return Reason</label><input class="form-control" name="Return_Reason" placeholder="Size issue / Defective / RTO"></div>
+        <div class="form-group"><label>Notes</label><input class="form-control" name="Notes"></div>
+        <div class="form-group full"><div id="retLossPreview" style="padding:10px;background:var(--danger-bg);color:var(--danger);border-radius:8px;font-weight:700;"></div></div>
+      </form>`;
+    openModal('Record Customer Return', body,
+      `<button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+       <button class="btn btn-danger" onclick="submitReturnForm()">Save Return & Update Stock</button>`);
+    onRetOrdChange();
+  }
+
+  function onRetOrdChange() {
+    const sel = document.getElementById('retOrdSel');
+    const opt = sel.options[sel.selectedIndex];
+    document.getElementById('retFwdLoss').value = opt.dataset.ship || 0;
+    recalcReturnLoss();
+  }
+
+  function recalcReturnLoss() {
+    const tot = (Number(document.getElementById('retProdLoss').value) || 0) +
+      (Number(document.getElementById('retFwdLoss').value) || 0) +
+      (Number(document.getElementById('retRevShip').value) || 0) +
+      (Number(document.getElementById('retOthLoss').value) || 0);
+    document.getElementById('retLossPreview').textContent = `Total Return Loss: ${fmtINR(tot)}`;
+  }
+
+  async function submitReturnForm() {
+    const form = document.getElementById('returnForm');
+    if (!form.reportValidity()) return;
+    showLoading('Recording customer return...');
+    try {
+      const res = await callServer('saveReturn', Object.fromEntries(new FormData(form).entries()));
+      closeModal();
+      toast(res.message);
+      await refreshAllData();
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      hideLoading();
+    }
+  }
+
+  // =========================================================================
+  // 10. CUSTOMERS, EXPENSES, SETTLEMENTS
+  // =========================================================================
+  function renderCustomers() {
+    const q = (document.getElementById('custSearch').value || '').toLowerCase();
+    const list = STATE.customers.filter(c => !q || [c.Customer_Name, c.Phone_Number].some(v => String(v || '').toLowerCase().includes(q)));
+    document.getElementById('customersTableWrap').innerHTML = !list.length
+      ? '<div class="empty-state">No customers recorded yet.</div>'
+      : `<table><thead><tr><th>ID</th><th>Name</th><th>Phone</th><th>Total Orders</th><th>Total Purchases</th></tr></thead>
+         <tbody>${list.map(c => `<tr><td>${esc(c.Customer_ID)}</td><td><strong>${esc(c.Customer_Name)}</strong></td><td>${esc(c.Phone_Number)}</td><td>${c.Total_Orders}</td><td>${fmtINR(c.Total_Purchases)}</td></tr>`).join('')}</tbody></table>`;
+  }
+
+  function renderExpenses() {
+    const cat = document.getElementById('expCatFilter').value;
+    const list = STATE.expenses.filter(e => !cat || e.Expense_Category === cat);
+    document.getElementById('expensesTableWrap').innerHTML = !list.length
+      ? '<div class="empty-state"><i class="fa-solid fa-receipt"></i>No expenses recorded.</div>'
+      : `<table><thead><tr><th>ID</th><th>Date</th><th>Category</th><th>Description</th><th>Qty x Price</th><th>Total</th><th>Mode</th></tr></thead>
+         <tbody>${list.slice().reverse().map(e => `
+           <tr>
+             <td><strong>${esc(e.Expense_ID)}</strong></td><td>${esc(e.Expense_Date)}</td>
+             <td><span class="badge badge-info">${esc(e.Expense_Category)}</span></td>
+             <td>${esc(e.Description)}</td><td>${e.Quantity} ${esc(e.Unit)} x ${fmtINR(e.Unit_Price)}</td>
+             <td><strong>${fmtINR(e.Total_Amount)}</strong></td><td>${esc(e.Payment_Mode)}</td>
+           </tr>`).join('')}</tbody></table>`;
+  }
+
+  function openExpenseModal() {
+    const body = `
+      <form id="expenseForm" class="form-grid">
+        <div class="form-group"><label>Date *</label><input type="date" class="form-control" name="Expense_Date" required value="${todayISO()}"></div>
+        <div class="form-group"><label>Category *</label>
+          <select class="form-control" name="Expense_Category" required>
+            ${STATE.expenseCategories.map(c => `<option>${esc(c.Category_Name)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="form-group full"><label>Description *</label><input class="form-control" name="Description" required placeholder="e.g. 10 rolls packing tape"></div>
+        <div class="form-group"><label>Shop / Vendor</label><input class="form-control" name="Supplier_Shop"></div>
+        <div class="form-group"><label>Payment Mode</label><select class="form-control" name="Payment_Mode"><option>Cash</option><option>UPI</option><option>Bank Transfer</option></select></div>
+        <div class="form-group"><label>Quantity</label><input type="number" step="0.01" class="form-control" name="Quantity" id="expQty" value="1" oninput="recalcExp()"></div>
+        <div class="form-group"><label>Unit</label><input class="form-control" name="Unit" value="Pcs"></div>
+        <div class="form-group"><label>Unit Price (₹)</label><input type="number" step="0.01" class="form-control" name="Unit_Price" id="expPrice" value="0" oninput="recalcExp()"></div>
+        <div class="form-group"><label>Total Amount (₹) *</label><input type="number" step="0.01" class="form-control" name="Total_Amount" id="expTotal" required></div>
+        <div class="form-group full"><label>Receipt Image (Optional, saved privately in Drive)</label><input type="file" accept="image/*" class="form-control" id="expReceiptFile"></div>
+      </form>`;
+    openModal('Add Business Expense', body,
+      `<button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+       <button class="btn btn-primary" onclick="submitExpenseForm()">Save Expense</button>`);
+  }
+
+  function recalcExp() {
+    const q = Number(document.getElementById('expQty').value) || 0;
+    const p = Number(document.getElementById('expPrice').value) || 0;
+    document.getElementById('expTotal').value = (q * p).toFixed(2);
+  }
+
+  async function submitExpenseForm() {
+    const form = document.getElementById('expenseForm');
+    if (!form.reportValidity()) return;
+    const data = Object.fromEntries(new FormData(form).entries());
+    const fIn = document.getElementById('expReceiptFile');
+    showLoading('Saving expense...');
+    try {
+      if (fIn && fIn.files && fIn.files[0]) {
+        const f = fIn.files[0];
+        const b64 = await readFileAsBase64(f);
+        const up = await callServer('uploadFileToDrive', b64, f.name, f.type, 'Receipts');
+        data.Receipt_URL = up.url;
+      }
+      const res = await callServer('saveExpense', data);
+      closeModal();
+      toast(res.message);
+      await refreshAllData();
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      hideLoading();
+    }
+  }
+
+  function openCategoryModal() {
+    const body = `
+      <form id="catForm" class="form-grid" style="margin-bottom:14px;">
+        <div class="form-group"><label>New Category Name *</label><input class="form-control" name="Category_Name" required></div>
+        <div class="form-group"><label>Description</label><input class="form-control" name="Description"></div>
+        <div class="form-group full"><button type="button" class="btn btn-primary btn-sm" onclick="submitCategoryForm()">Add Category</button></div>
+      </form>
+      <div class="table-wrap" style="max-height:220px;overflow:auto;">
+        <table><thead><tr><th>ID</th><th>Category</th><th>Status</th></tr></thead>
+        <tbody>${STATE.expenseCategories.map(c => `<tr><td>${esc(c.Category_ID)}</td><td>${esc(c.Category_Name)}</td><td>${esc(c.Default_Status)}</td></tr>`).join('')}</tbody></table>
+      </div>`;
+    openModal('Manage Expense Categories', body, '<button class="btn btn-secondary" onclick="closeModal()">Close</button>');
+  }
+
+  async function submitCategoryForm() {
+    const form = document.getElementById('catForm');
+    if (!form.reportValidity()) return;
+    showLoading('Saving category...');
+    try {
+      const res = await callServer('saveExpenseCategory', Object.fromEntries(new FormData(form).entries()));
+      toast(res.message);
+      await refreshAllData();
+      openCategoryModal();
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      hideLoading();
+    }
+  }
+
+  function renderSettlements() {
+    document.getElementById('settlementsTableWrap').innerHTML = !STATE.settlements.length
+      ? '<div class="empty-state"><i class="fa-solid fa-building-columns"></i>No marketplace settlements recorded.</div>'
+      : `<table><thead><tr><th>ID</th><th>Platform</th><th>Date</th><th>Ref</th><th>Gross</th><th>Deductions</th><th>Net Settlement</th><th>Bank Credit</th><th>Diff</th></tr></thead>
+         <tbody>${STATE.settlements.slice().reverse().map(s => {
+           const ded = Number(s.Marketplace_Fees) + Number(s.Shipping_Deductions) + Number(s.Refunds) + Number(s.Other_Deductions);
+           return `<tr>
+             <td><strong>${esc(s.Settlement_ID)}</strong></td><td>${esc(s.Platform)}</td><td>${esc(s.Settlement_Date)}</td>
+             <td>${esc(s.Settlement_Reference)}</td><td>${fmtINR(s.Gross_Order_Value)}</td><td>${fmtINR(ded)}</td>
+             <td>${fmtINR(s.Net_Settlement)}</td><td><strong>${fmtINR(s.Actual_Bank_Credit)}</strong></td>
+             <td style="color:${Number(s.Difference) === 0 ? 'var(--success)' : 'var(--danger)'}">${fmtINR(s.Difference)}</td>
+           </tr>`;
+         }).join('')}</tbody></table>`;
+  }
+
+  function openSettlementModal() {
+    const body = `
+      <form id="settlementForm" class="form-grid">
+        <div class="form-group"><label>Platform *</label><select class="form-control" name="Platform"><option>Meesho</option><option>Amazon</option><option>Flipkart</option></select></div>
+        <div class="form-group"><label>Settlement Date *</label><input type="date" class="form-control" name="Settlement_Date" required value="${todayISO()}"></div>
+        <div class="form-group"><label>Settlement Reference *</label><input class="form-control" name="Settlement_Reference" required></div>
+        <div class="form-group"><label>Bank Reference</label><input class="form-control" name="Bank_Reference"></div>
+        <div class="form-group"><label>Gross Order Value (₹)</label><input type="number" step="0.01" class="form-control" name="Gross_Order_Value" value="0"></div>
+        <div class="form-group"><label>Marketplace Fees (₹)</label><input type="number" step="0.01" class="form-control" name="Marketplace_Fees" value="0"></div>
+        <div class="form-group"><label>Shipping Deductions (₹)</label><input type="number" step="0.01" class="form-control" name="Shipping_Deductions" value="0"></div>
+        <div class="form-group"><label>Refunds (₹)</label><input type="number" step="0.01" class="form-control" name="Refunds" value="0"></div>
+        <div class="form-group"><label>Other Deductions (₹)</label><input type="number" step="0.01" class="form-control" name="Other_Deductions" value="0"></div>
+        <div class="form-group"><label>Actual Bank Credit (₹) *</label><input type="number" step="0.01" class="form-control" name="Actual_Bank_Credit" required value="0"></div>
+        <div class="form-group full"><label>Notes</label><input class="form-control" name="Notes"></div>
+      </form>`;
+    openModal('Record Marketplace Settlement', body,
+      `<button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+       <button class="btn btn-primary" onclick="submitSettlementForm()">Save Settlement</button>`);
+  }
+
+  async function submitSettlementForm() {
+    const form = document.getElementById('settlementForm');
+    if (!form.reportValidity()) return;
+    showLoading('Saving settlement...');
+    try {
+      const res = await callServer('saveSettlement', Object.fromEntries(new FormData(form).entries()));
+      closeModal();
+      toast(res.message);
+      await refreshAllData();
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      hideLoading();
+    }
+  }
+
+  // =========================================================================
+  // 11. REPORTS, P&L & EXPORTS (CSV, EXCEL, PDF)
+  // =========================================================================
+  function renderSelectedReport() {
+    const type = document.getElementById('rptType').value;
+    const sDate = document.getElementById('rptStartDate').value || '1900-01-01';
+    const eDate = document.getElementById('rptEndDate').value || '2999-12-31';
+    const inRange = d => !d ? false : (String(d).slice(0, 10) >= sDate && String(d).slice(0, 10) <= eDate);
+
+    const recStatuses = ['Shipped', 'Delivered', 'Returned', 'Return Requested'];
+    const ordersInRange = STATE.orders.filter(o => inRange(o.Order_Date));
+    const recOrders = ordersInRange.filter(o => recStatuses.includes(o.Order_Status));
+    const returnsInRange = STATE.returns.filter(r => inRange(r.Return_Date));
+    const expensesInRange = STATE.expenses.filter(e => inRange(e.Expense_Date));
+
+    let title = 'Report', cols = [], rows = [], extraHtml = '';
+
+    if (type === 'pnl') {
+      title = 'Profit & Loss Statement';
+      const rev = recOrders.reduce((s, o) => s + Number(o.Gross_Sales), 0);
+      const cogs = recOrders.reduce((s, o) => s + (Number(o.Quantity) * Number(o.Purchase_Cost_Per_Unit)), 0);
+      const fees = recOrders.reduce((s, o) => s + Number(o.Platform_Fees), 0);
+      const ship = recOrders.reduce((s, o) => s + Number(o.Forward_Shipping), 0);
+      const oth = recOrders.reduce((s, o) => s + Number(o.Other_Deductions), 0);
+      const retLoss = returnsInRange.reduce((s, r) => s + Number(r.Total_Return_Loss), 0);
+      const exp = expensesInRange.reduce((s, e) => s + Number(e.Total_Amount), 0);
+      const gross = rev - cogs;
+      const net = rev - cogs - fees - ship - oth - retLoss - exp;
+      const bankSet = STATE.settlements.filter(st => inRange(st.Settlement_Date)).reduce((s, st) => s + Number(st.Actual_Bank_Credit), 0);
+      const pendingVal = ordersInRange.filter(o => o.Order_Status === 'Ordered' || o.Order_Status === 'Packed').reduce((s, o) => s + Number(o.Gross_Sales), 0);
+      const cancelVal = ordersInRange.filter(o => o.Order_Status === 'Cancelled').reduce((s, o) => s + Number(o.Gross_Sales), 0);
+
+      cols = ['Line Item', 'Amount (INR)', 'Accounting Explanation'];
+      rows = [
+        ['Recognized Sales Revenue', rev.toFixed(2), `Shipped + Delivered orders (${recOrders.length} orders)`],
+        ['Less: Cost of Goods Sold (COGS)', (-cogs).toFixed(2), 'Purchase cost of recognized orders'],
+        ['Gross Profit', gross.toFixed(2), 'Recognized Revenue - COGS'],
+        ['Less: Platform Commission / Fees', (-fees).toFixed(2), 'Marketplace fees on recognized orders'],
+        ['Less: Forward Shipping Charges', (-ship).toFixed(2), 'Shipping charges on recognized orders'],
+        ['Less: Other Marketplace Deductions', (-oth).toFixed(2), 'Other sales deductions'],
+        ['Less: Customer Return Losses', (-retLoss).toFixed(2), `Product + forward/reverse shipping losses (${returnsInRange.length} returns)`],
+        ['Less: Operating Expenses', (-exp).toFixed(2), `Recorded business expenses (${expensesInRange.length} entries)`],
+        ['Net Operating Profit', net.toFixed(2), 'Consistent accrual-basis operating profit'],
+        ['---', '---', '---'],
+        ['Actual Marketplace Bank Settlements', bankSet.toFixed(2), 'Tracked separately from calculated revenue'],
+        ['Pending Orders (Excluded)', pendingVal.toFixed(2), 'Ordered/Packed orders not yet recognized'],
+        ['Cancelled Orders (Excluded)', cancelVal.toFixed(2), 'Tracked separately']
+      ];
+    } else if (['daily_sales', 'weekly_sales', 'monthly_sales', 'yearly_sales'].includes(type)) {
+      title = type.replace('_', ' ').toUpperCase();
+      const map = {};
+      recOrders.forEach(o => {
+        const d = String(o.Order_Date).slice(0, 10);
+        const key = type === 'monthly_sales' ? d.slice(0, 7) : (type === 'yearly_sales' ? d.slice(0, 4) : d);
+        if (!map[key]) map[key] = { orders: 0, qty: 0, sales: 0 };
+        map[key].orders += 1; map[key].qty += Number(o.Quantity); map[key].sales += Number(o.Gross_Sales);
+      });
+      cols = ['Period', 'Orders', 'Units Sold', 'Recognized Sales (₹)'];
+      rows = Object.keys(map).sort().map(k => [k, map[k].orders, map[k].qty, map[k].sales.toFixed(2)]);
+    } else if (type === 'platform_sales') {
+      title = 'Platform-wise Sales Report';
+      const map = {};
+      recOrders.forEach(o => {
+        if (!map[o.Platform]) map[o.Platform] = { orders: 0, sales: 0, fees: 0, ship: 0 };
+        map[o.Platform].orders += 1; map[o.Platform].sales += Number(o.Gross_Sales);
+        map[o.Platform].fees += Number(o.Platform_Fees); map[o.Platform].ship += Number(o.Forward_Shipping);
+      });
+      cols = ['Platform', 'Orders', 'Gross Sales (₹)', 'Fees (₹)', 'Shipping (₹)'];
+      rows = Object.keys(map).map(k => [k, map[k].orders, map[k].sales.toFixed(2), map[k].fees.toFixed(2), map[k].ship.toFixed(2)]);
+    } else if (type === 'product_sales') {
+      title = 'Product-wise Sales & Profit';
+      const map = {};
+      recOrders.forEach(o => {
+        if (!map[o.Product_Name]) map[o.Product_Name] = { qty: 0, sales: 0, cogs: 0, ded: 0 };
+        map[o.Product_Name].qty += Number(o.Quantity);
+        map[o.Product_Name].sales += Number(o.Gross_Sales);
+        map[o.Product_Name].cogs += Number(o.Quantity) * Number(o.Purchase_Cost_Per_Unit);
+        map[o.Product_Name].ded += Number(o.Platform_Fees) + Number(o.Forward_Shipping) + Number(o.Other_Deductions);
+      });
+      cols = ['Product', 'Units Sold', 'Sales (₹)', 'COGS (₹)', 'Fees/Ship (₹)', 'Net Profit (₹)'];
+      rows = Object.keys(map).map(k => [k, map[k].qty, map[k].sales.toFixed(2), map[k].cogs.toFixed(2), map[k].ded.toFixed(2), (map[k].sales - map[k].cogs - map[k].ded).toFixed(2)]);
+    } else if (type === 'supplier_purchase') {
+      title = 'Supplier Purchase Report';
+      cols = ['Purchase ID', 'Date', 'Shop', 'Invoice', 'Grand Total (₹)', 'Paid (₹)', 'Due (₹)'];
+      rows = STATE.purchases.filter(p => inRange(p.Purchase_Date)).map(p => [p.Purchase_ID, p.Purchase_Date, p.Shop_Name, p.Invoice_Number, p.Grand_Total, p.Amount_Paid, p.Outstanding_Amount]);
+    } else if (type === 'supplier_outstanding') {
+      title = 'Supplier Outstanding Report';
+      cols = ['Supplier ID', 'Shop Name', 'Total Purchases (₹)', 'Total Paid (₹)', 'Outstanding Balance (₹)'];
+      rows = STATE.suppliers.map(s => [s.Supplier_ID, s.Shop_Name, s.Total_Purchases, s.Total_Paid, s.Outstanding_Balance]);
+    } else if (type === 'stock_report') {
+      title = 'Stock Valuation Report';
+      cols = ['SKU', 'Product', 'Current', 'Reserved', 'Available', 'Damaged', 'Unit Cost (₹)', 'Stock Value (₹)'];
+      rows = STATE.products.map(p => [p.SKU, p.Product_Name, p.Current_Stock, p.Reserved_Stock, p.Available_Stock, p.Damaged_Stock, p.Default_Purchase_Price, (Number(p.Current_Stock) * Number(p.Default_Purchase_Price)).toFixed(2)]);
+    } else if (type === 'return_report') {
+      title = 'Customer Return & Loss Report';
+      cols = ['Return ID', 'Order ID', 'Date', 'Platform', 'Product', 'Qty', 'Condition', 'Total Loss (₹)'];
+      rows = returnsInRange.map(r => [r.Return_ID, r.Original_Order_ID, r.Return_Date, r.Platform, r.Product_Name, r.Return_Quantity, r.Product_Condition, r.Total_Return_Loss]);
+    } else if (type === 'expense_report') {
+      title = 'Category-wise Expense Report';
+      const map = {};
+      expensesInRange.forEach(e => { map[e.Expense_Category] = (map[e.Expense_Category] || 0) + Number(e.Total_Amount); });
+      cols = ['Category', 'Total Amount (₹)'];
+      rows = Object.keys(map).map(k => [k, map[k].toFixed(2)]);
+    } else if (type === 'settlement_report') {
+      title = 'Settlement Reconciliation Report';
+      cols = ['Settlement ID', 'Platform', 'Date', 'Ref', 'Net Settlement (₹)', 'Actual Bank Credit (₹)', 'Difference (₹)'];
+      rows = STATE.settlements.filter(s => inRange(s.Settlement_Date)).map(s => [s.Settlement_ID, s.Platform, s.Settlement_Date, s.Settlement_Reference, s.Net_Settlement, s.Actual_Bank_Credit, s.Difference]);
+    }
+
+    CURRENT_REPORT = { title, columns: cols, rows };
+    document.getElementById('reportOutputWrap').innerHTML = `
+      <h3 style="margin-bottom:12px;">${esc(title)}</h3>
+      ${extraHtml}
+      <div class="table-wrap">
+        <table>
+          <thead><tr>${cols.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>
+          <tbody>${rows.length ? rows.map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join('')}</tr>`).join('') : `<tr><td colspan="${cols.length}">No records for selected period.</td></tr>`}</tbody>
+        </table>
+      </div>`;
+  }
+
+  function downloadCsv(filename, cols, rows) {
+    const csvContent = [cols, ...rows].map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
+  }
+
+  function exportReport(fmt) {
+    const { title, columns, rows } = CURRENT_REPORT;
+    const fname = title.replace(/[^a-z0-9]/gi, '_');
+    if (fmt === 'csv') {
+      downloadCsv(fname + '.csv', columns, rows);
+    } else if (fmt === 'xlsx') {
+      const ws = XLSX.utils.aoa_to_sheet([columns, ...rows]);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Report');
+      XLSX.writeFile(wb, fname + '.xlsx');
+    } else if (fmt === 'pdf') {
+      const { jsPDF } = window.jspdf;
+      const doc = new jsPDF({ orientation: columns.length > 5 ? 'landscape' : 'portrait' });
+      doc.setFontSize(14);
+      doc.text('GN Technologies - ' + title, 14, 16);
+      doc.autoTable({ head: [columns], body: rows, startY: 22, styles: { fontSize: 8 } });
+      doc.save(fname + '.pdf');
+    }
+  }
+
+  async function saveCurrentMonthSnapshot() {
+    const now = new Date();
+    showLoading('Saving monthly report snapshot...');
+    try {
+      const res = await callServer('saveMonthlyReportSnapshot', now.getMonth() + 1, now.getFullYear());
+      toast(res.message);
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      hideLoading();
+    }
+  }
+
+  // =========================================================================
+  // 12. SETTINGS & AUDIT LOG
+  // =========================================================================
+  function renderSettings() {
+    document.getElementById('settingsFormWrap').innerHTML = `
+      <form id="settingsForm" class="form-grid">
+        ${STATE.settings.map(s => `
+          <div class="form-group">
+            <label>${esc(s.Setting_Key)}</label>
+            <input class="form-control" name="${esc(s.Setting_Key)}" value="${esc(s.Setting_Value)}">
+          </div>`).join('')}
+        <div class="form-group full"><button type="button" class="btn btn-primary" onclick="submitSettings()">Save Settings</button></div>
+      </form>`;
+  }
+
+  async function submitSettings() {
+    const form = document.getElementById('settingsForm');
+    const obj = Object.fromEntries(new FormData(form).entries());
+    const list = Object.keys(obj).map(k => ({ Setting_Key: k, Setting_Value: obj[k] }));
+    showLoading('Saving settings...');
+    try {
+      const res = await callServer('saveSettings', list);
+      toast(res.message);
+      await refreshAllData();
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      hideLoading();
+    }
+  }
+
+  async function runSetupDb() {
+    showLoading('Verifying all 17 Google Sheet tabs...');
+    try {
+      const res = await callServer('setupDatabase');
+      toast(res.message);
+      await refreshAllData();
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      hideLoading();
+    }
+  }
+
+  async function loadAuditLogs() {
+    showLoading('Loading audit logs...');
+    try {
+      const res = await callServer('getAuditLogs');
+      document.getElementById('auditLogWrap').innerHTML = !res.logs.length
+        ? '<div class="empty-state">No audit logs yet.</div>'
+        : `<table><thead><tr><th>Timestamp</th><th>Module</th><th>Action</th><th>Record ID</th><th>Details</th></tr></thead>
+           <tbody>${res.logs.map(l => `<tr><td>${esc(l.Timestamp)}</td><td>${esc(l.Module)}</td><td>${esc(l.Action)}</td><td>${esc(l.Record_ID)}</td><td>${esc(l.Reason)}</td></tr>`).join('')}</tbody></table>`;
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      hideLoading();
+    }
+  }
+
+  // Boot application on load
+  window.addEventListener('DOMContentLoaded', () => {
+    refreshAllData();
+  });
+</script>
