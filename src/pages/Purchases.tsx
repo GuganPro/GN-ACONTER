@@ -34,13 +34,23 @@ export const Purchases: React.FC = () => {
   const [notes, setNotes] = useState('');
   const [lines, setLines] = useState<LineItem[]>([]);
 
+  const [addingShop, setAddingShop] = useState(false);
+  const [savingShop, setSavingShop] = useState(false);
+  const [newShopName, setNewShopName] = useState('');
+  const [newShopPhone, setNewShopPhone] = useState('');
+  const [newShopCity, setNewShopCity] = useState('');
+
   const openModal = () => {
-    if (!suppliers.length || !products.length) {
-      notify('Add at least one Supplier and one Product first.', 'error');
+    if (!products.length) {
+      notify('Add at least one Product first.', 'error');
       return;
     }
     setPurchaseDate(todayISO());
-    setSupplierId(suppliers[0].Supplier_ID);
+    setSupplierId(suppliers[0]?.Supplier_ID || '');
+    setAddingShop(suppliers.length === 0);
+    setNewShopName('');
+    setNewShopPhone('');
+    setNewShopCity('');
     setInvoiceNo('');
     setAddCharges(0);
     setDiscount(0);
@@ -50,12 +60,44 @@ export const Purchases: React.FC = () => {
     setModalOpen(true);
   };
 
+  const handleQuickAddShop = async () => {
+    if (!newShopName.trim()) {
+      notify('Shop name is required.', 'error');
+      return;
+    }
+    setSavingShop(true);
+    try {
+      const res = await api.saveSupplier({
+        Shop_Name: newShopName.trim(),
+        Phone_Number: newShopPhone.trim(),
+        City: newShopCity.trim(),
+      });
+      await refreshData();
+      if (typeof res.supplierId === 'string' && res.supplierId) {
+        setSupplierId(res.supplierId);
+      }
+      setNewShopName('');
+      setNewShopPhone('');
+      setNewShopCity('');
+      setAddingShop(false);
+      notify(res.message || 'Shop added and selected');
+    } catch (err) {
+      notify((err as Error).message, 'error');
+    } finally {
+      setSavingShop(false);
+    }
+  };
+
   const subtotal = lines.reduce((s, l) => s + l.Quantity * l.Unit_Cost, 0);
   const grandTotal = subtotal + Number(addCharges) - Number(discount);
   const remaining = Math.max(0, grandTotal - Number(amountPaid));
 
   const submitPurchase = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!supplierId) {
+      notify('Please select or add a Shop first.', 'error');
+      return;
+    }
     setSaving(true);
     try {
       const res = await api.savePurchase({
@@ -127,11 +169,63 @@ export const Purchases: React.FC = () => {
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div><label className="mb-1 block text-xs font-semibold">Purchase Date *</label><input type="date" value={purchaseDate} onChange={(e) => setPurchaseDate(e.target.value)} required className="w-full rounded-lg border px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800" /></div>
             <div>
-              <label className="mb-1 block text-xs font-semibold">Supplier *</label>
+              <div className="mb-1 flex items-center justify-between">
+                <label className="block text-xs font-semibold">Shop / Supplier *</label>
+                <button
+                  type="button"
+                  onClick={() => setAddingShop((v) => !v)}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-royal-600 hover:underline dark:text-royal-400"
+                >
+                  <Plus className="h-3.5 w-3.5" /> {addingShop ? 'Close' : 'Add Shop'}
+                </button>
+              </div>
               <select value={supplierId} onChange={(e) => setSupplierId(e.target.value)} required className="w-full rounded-lg border px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800">
-                {suppliers.map((s) => <option key={s.Supplier_ID} value={s.Supplier_ID}>{s.Shop_Name}</option>)}
+                {!suppliers.length && <option value="">-- Add a shop below --</option>}
+                {suppliers.map((s) => <option key={s.Supplier_ID} value={s.Supplier_ID}>{s.Shop_Name}{s.City ? ` (${s.City})` : ''}</option>)}
               </select>
             </div>
+            {addingShop && (
+              <div className="sm:col-span-2 rounded-xl border border-royal-200 bg-royal-50/50 p-3 dark:border-royal-800 dark:bg-royal-900/20">
+                <div className="mb-2 text-xs font-bold text-royal-700 dark:text-royal-300">Quick Add Regular Shop</div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <input
+                    value={newShopName}
+                    onChange={(e) => setNewShopName(e.target.value)}
+                    placeholder="Shop Name *"
+                    className="rounded-lg border px-3 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-800"
+                  />
+                  <input
+                    value={newShopPhone}
+                    onChange={(e) => setNewShopPhone(e.target.value)}
+                    placeholder="Phone Number"
+                    className="rounded-lg border px-3 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-800"
+                  />
+                  <input
+                    value={newShopCity}
+                    onChange={(e) => setNewShopCity(e.target.value)}
+                    placeholder="City"
+                    className="rounded-lg border px-3 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+                <div className="mt-2 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAddingShop(false)}
+                    className="rounded-lg border px-3 py-1 text-xs font-medium dark:border-slate-700"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingShop}
+                    onClick={handleQuickAddShop}
+                    className="rounded-lg bg-royal-600 px-3 py-1 text-xs font-semibold text-white hover:bg-royal-700 disabled:opacity-60"
+                  >
+                    {savingShop ? 'Saving...' : 'Save & Select Shop'}
+                  </button>
+                </div>
+              </div>
+            )}
             <div><label className="mb-1 block text-xs font-semibold">Invoice Number *</label><input value={invoiceNo} onChange={(e) => setInvoiceNo(e.target.value)} required placeholder="INV-001" className="w-full rounded-lg border px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800" /></div>
             <div>
               <label className="mb-1 block text-xs font-semibold">Payment Mode</label>
