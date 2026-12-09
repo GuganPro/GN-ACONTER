@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
 import { ColumnDef } from '@tanstack/react-table';
-import { Plus } from 'lucide-react';
+import { Plus, ScanLine } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { api } from '../services/api';
 import { DataTable } from '../components/tables/DataTable';
 import { Modal } from '../components/common/Modal';
+import { ReturnScannerModal } from '../components/common/ReturnScannerModal';
 import { Badge } from '../components/common/Badge';
 import { fmtINR, todayISO } from '../utils/format';
 import type { CustomerReturn } from '../types/database';
@@ -12,6 +13,7 @@ import type { CustomerReturn } from '../types/database';
 export const Returns: React.FC = () => {
   const { bundle, refreshData, notify } = useApp();
   const [modalOpen, setModalOpen] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const orders = (bundle?.orders || []).filter((o) => o.Order_Status !== 'Cancelled');
@@ -80,6 +82,16 @@ export const Returns: React.FC = () => {
     { accessorKey: 'Return_Date', header: 'Date' },
     { accessorKey: 'Platform', header: 'Platform' },
     { accessorKey: 'Product_Name', header: 'Product' },
+    {
+      id: 'returnType',
+      header: 'Type',
+      cell: ({ row }) => {
+        const txt = `${row.original.Return_Reason || ''} ${row.original.Notes || ''}`.toLowerCase();
+        if (txt.includes('rto')) return <Badge variant="warning">RTO Return</Badge>;
+        if (txt.includes('customer')) return <Badge variant="info">Customer Return</Badge>;
+        return <Badge variant="muted">Return</Badge>;
+      },
+    },
     { accessorKey: 'Return_Quantity', header: 'Qty' },
     { accessorKey: 'Product_Condition', header: 'Condition' },
     { accessorKey: 'Restockable_Quantity', header: 'Restocked', cell: ({ row }) => <Badge variant="success">{row.original.Restockable_Quantity}</Badge> },
@@ -89,11 +101,16 @@ export const Returns: React.FC = () => {
 
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-      <div className="mb-4 flex items-center justify-between">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-base font-bold">Customer Returns & Losses</h2>
-        <button onClick={openModal} className="inline-flex items-center gap-1.5 rounded-lg bg-royal-600 px-3.5 py-2 text-sm font-semibold text-white hover:bg-royal-700">
-          <Plus className="h-4 w-4" /> Record Return
-        </button>
+        <div className="flex gap-2">
+          <button onClick={() => setScannerOpen(true)} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-sm font-semibold text-white hover:bg-emerald-700">
+            <ScanLine className="h-4 w-4" /> Scan Return Barcode
+          </button>
+          <button onClick={openModal} className="inline-flex items-center gap-1.5 rounded-lg bg-royal-600 px-3.5 py-2 text-sm font-semibold text-white hover:bg-royal-700">
+            <Plus className="h-4 w-4" /> Record Return
+          </button>
+        </div>
       </div>
       <DataTable data={returns.slice().reverse()} columns={cols} searchPlaceholder="Search return ID, order, product..." />
 
@@ -126,6 +143,15 @@ export const Returns: React.FC = () => {
           </div>
         </form>
       </Modal>
+
+      <ReturnScannerModal
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        orders={bundle?.orders || []}
+        returns={returns}
+        onSaved={refreshData}
+        notify={notify}
+      />
     </div>
   );
 };

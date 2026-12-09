@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowUpRight } from 'lucide-react';
+import { ArrowUpRight, ScanLine } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { fmtINR } from '../utils/format';
 import { SkeletonLoader } from '../components/common/SkeletonLoader';
 import { Badge } from '../components/common/Badge';
 import { Modal } from '../components/common/Modal';
+import { ReturnScannerModal } from '../components/common/ReturnScannerModal';
 import { RevenueProfitChart, PlatformSalesChart } from '../components/charts/DashboardCharts';
 import type { DateFilter } from '../types/database';
 
@@ -24,11 +25,12 @@ type KpiKey =
   | 'supplierDue';
 
 export const Dashboard: React.FC = () => {
-  const { bundle, isLoading, dateFilter, setDateFilter } = useApp();
+  const { bundle, isLoading, dateFilter, setDateFilter, refreshData, notify } = useApp();
   const navigate = useNavigate();
   const [customStart, setCustomStart] = useState(dateFilter.startDate || '');
   const [customEnd, setCustomEnd] = useState(dateFilter.endDate || '');
   const [activeKpi, setActiveKpi] = useState<KpiKey | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
 
   if (isLoading && !bundle) return <SkeletonLoader />;
   const d = bundle?.dashboard;
@@ -259,7 +261,8 @@ export const Dashboard: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center gap-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
         <select
           value={dateFilter.preset}
           onChange={(e) => {
@@ -288,6 +291,16 @@ export const Dashboard: React.FC = () => {
             </button>
           </>
         )}
+        </div>
+        <button
+          type="button"
+          onClick={() => setScannerOpen(true)}
+          title="Scan Return Barcode (RTO / Customer Return)"
+          aria-label="Scan Return Barcode"
+          className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-royal-600 shadow-sm transition hover:border-royal-500 hover:bg-royal-50 dark:border-slate-700 dark:bg-slate-900 dark:text-royal-400 dark:hover:bg-slate-800"
+        >
+          <ScanLine className="h-5 w-5" />
+        </button>
       </div>
 
       <div className="grid grid-cols-2 gap-2.5 sm:gap-3.5 lg:grid-cols-4">
@@ -399,6 +412,16 @@ export const Dashboard: React.FC = () => {
       >
         {renderModalContent()}
       </Modal>
+      <ReturnScannerModal
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        orders={orders}
+        returns={returns}
+        onSaved={refreshData}
+        notify={notify}
+        defaultReturnType="RTO Return"
+        autoStartCamera={true}
+      />
     </div>
   );
 };

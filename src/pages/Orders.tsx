@@ -36,6 +36,7 @@ export const Orders: React.FC = () => {
   const [otherDed, setOtherDed] = useState(0);
   const [custName, setCustName] = useState('');
   const [custPhone, setCustPhone] = useState('');
+  const [trackingId, setTrackingId] = useState('');
 
   const openAdd = () => {
     const activeProds = products.filter((p) => p.Product_Status !== 'Inactive');
@@ -53,6 +54,7 @@ export const Orders: React.FC = () => {
     setOtherDed(0);
     setCustName('');
     setCustPhone('');
+    setTrackingId('');
     setModalOpen(true);
   };
 
@@ -82,6 +84,7 @@ export const Orders: React.FC = () => {
         Other_Deductions: otherDed,
         Customer_Name: custName,
         Customer_Phone: custPhone,
+        Tracking_ID: trackingId,
       });
       notify(res.message || 'Order created');
       setModalOpen(false);
@@ -111,6 +114,7 @@ export const Orders: React.FC = () => {
         <div>
           <div className="font-bold">{row.original.Order_ID}</div>
           <div className="text-xs text-slate-500">{row.original.Marketplace_Order_ID}</div>
+          {row.original.Tracking_ID && <div className="text-xs text-sky-600 dark:text-sky-400">AWB: {row.original.Tracking_ID}</div>}
         </div>
       ),
     },
@@ -199,6 +203,7 @@ export const Orders: React.FC = () => {
             </select>
           </div>
           <div><label className="mb-1 block text-xs font-semibold">Marketplace Order ID</label><input value={mktOrderId} onChange={(e) => setMktOrderId(e.target.value)} placeholder="MSH-12345" className="w-full rounded-lg border px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800" /></div>
+          <div><label className="mb-1 block text-xs font-semibold">Barcode / Tracking ID (AWB)</label><input value={trackingId} onChange={(e) => setTrackingId(e.target.value)} placeholder="Scan or enter barcode/AWB" className="w-full rounded-lg border px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800" /></div>
           <div>
             <label className="mb-1 block text-xs font-semibold">Product *</label>
             <select value={productId} onChange={(e) => handleProdChange(e.target.value)} className="w-full rounded-lg border px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800">
